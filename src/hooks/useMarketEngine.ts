@@ -71,26 +71,37 @@ export function useMarketEngine() {
         const newAssets = { ...prev.assets };
 
         SYMBOLS.forEach((sym) => {
+          // Market Math Tuning (More Volatility + Spikes)
           const asset = newAssets[sym];
-          // Use Perlin noise for smooth price movement
-          // x = (time * speed) + offset
-          // We use a slow speed (0.05) for low frequency trends
-          // Octaves: 4 for roughness, Persistence 0.5 for jagged detail
-          const noiseVal = noiseGen.current.noise1D(
-            time * 0.05 + asset.noiseOffset,
-            4,
-            0.5,
+
+          // 1. Base Trend (Momentum) - Perlin Noise
+          // Speed 0.1 means sentiment shifts gradually
+          const trendNoise = noiseGen.current.noise1D(
+            time * 0.1 + asset.noiseOffset,
+            2,
+            0.5
           );
 
-          // Map noise (-1 to 1) to price multiplier
-          // Volatility: 15% swings
-          const volatility = 0.15;
-          const trend = 1 + noiseVal * volatility;
+          // 2. Jitter (High frequency chaos) - White Noise
+          // +/- 1.5% random fluctuation every tick
+          const jitter = (Math.random() - 0.5) * 0.03;
 
-          // Base price + organic drift
-          let newPrice = asset.price * trend;
+          // 3. Spikes (Sudden market shocks) - 5% chance
+          let spike = 0;
+          if (Math.random() < 0.05) {
+            // +/- 5% to 15% shock
+            spike = (Math.random() < 0.5 ? -1 : 1) * (0.05 + Math.random() * 0.10);
+            console.log(`⚡ Market Spike on ${sym}: ${(spike * 100).toFixed(1)}%`);
+          }
 
-          // Ensure price never hits 0 or negative
+          // Combined Return
+          // Moderate the trend influence (trendNoise is -1 to 1) so it doesn't spiral
+          const change = (trendNoise * 0.02) + jitter + spike;
+
+          // Apply change
+          let newPrice = asset.price * (1 + change);
+
+          // Soft floor/ceiling to keep numbers readable
           if (newPrice < 1) newPrice = 1;
 
           asset.price = newPrice;
@@ -110,10 +121,10 @@ export function useMarketEngine() {
     return () => clearInterval(interval);
   }, []);
 
-  const buyAsset = useCallback((symbol: Symbol, amount: number) => {
+  const buyAsset = useCallback((symbol: Symbol, amount: number, priceMultiplier: number = 1.0) => {
     setGameState((prev) => {
       const asset = prev.assets[symbol];
-      const cost = asset.price * amount;
+      const cost = asset.price * amount * priceMultiplier; // Apply multiplier
 
       if (prev.balance < cost) return prev; // Not enough funds
 
@@ -122,7 +133,7 @@ export function useMarketEngine() {
         type: "BUY",
         symbol,
         amount,
-        price: asset.price,
+        price: asset.price * priceMultiplier, // Record actual price paid
         timestamp: prev.gameTime,
         total: cost,
       };
@@ -130,7 +141,7 @@ export function useMarketEngine() {
       return {
         ...prev,
         balance: prev.balance - cost,
-        transactions: [...prev.transactions, transaction],
+        transactions: [transaction, ...prev.transactions].slice(0, 50),
         assets: {
           ...prev.assets,
           [symbol]: {
@@ -145,19 +156,19 @@ export function useMarketEngine() {
     });
   }, []);
 
-  const sellAsset = useCallback((symbol: Symbol, amount: number) => {
+  const sellAsset = useCallback((symbol: Symbol, amount: number, priceMultiplier: number = 1.0) => {
     setGameState((prev) => {
       const asset = prev.assets[symbol];
       if (asset.holdings < amount) return prev; // Not enough holdings
 
-      const revenue = asset.price * amount;
+      const revenue = asset.price * amount * priceMultiplier;
 
       const transaction: Transaction = {
         id: `${Date.now()}-${Math.random()}`,
         type: "SELL",
         symbol,
         amount,
-        price: asset.price,
+        price: asset.price * priceMultiplier, // Record actual revenue
         timestamp: prev.gameTime,
         total: revenue,
       };
@@ -165,13 +176,13 @@ export function useMarketEngine() {
       return {
         ...prev,
         balance: prev.balance + revenue,
-        transactions: [...prev.transactions, transaction],
+        transactions: [transaction, ...prev.transactions].slice(0, 50),
         assets: {
           ...prev.assets,
           [symbol]: {
             ...asset,
             holdings: asset.holdings - amount,
-            // avgBuyPrice stays same on sell (FIFO/LIFO logic simplified)
+            // avgBuyPrice stays same on sell
           },
         },
       };

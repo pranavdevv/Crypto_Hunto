@@ -14,15 +14,21 @@ import { TransactionLog } from "@/components/game/TransactionLog";
 import { getCryptoColor } from "@/lib/cryptoColors";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { motion } from "framer-motion";
+import { PurgeDialog } from "@/components/game/PurgeDialog";
+
 
 const MAX_ANOMALIES = 4; // 4 cryptos = max 4 anomalies
 const WIN_BALANCE = 25000;
+const GRACE_PERIOD_MS = 120000; // 2 minutes (120 seconds)
+const BASE_ANOMALY_INTERVAL_MS = 20000; // 20 seconds
+const INR_EXCHANGE_RATE = 85;
 
 // Inner component to usage the hooks (must be inside Provider)
 function GameContent() {
   const { gameState, buyAsset, sellAsset, setGameOver } = useMarketEngine();
   const { balance, startBalance, gameTime, assets, transactions } = gameState;
-  const { activeAnomalies, triggerAnomaly, clearAnomaly } = useGameMaster();
+  const { activeAnomalies, triggerAnomaly, clearAnomaly, isReady } =
+    useGameMaster();
 
   // Track active tab
   const [activeTab, setActiveTab] = React.useState<Symbol>("BTC");
@@ -36,6 +42,13 @@ function GameContent() {
   const [gameOverReason, setGameOverReason] = React.useState<
     "anomalies" | "bankrupt" | "win" | null
   >(null);
+
+  // Timing State for Grace Period and Anomaly Spawning
+  const [gracePeriodEndTime] = React.useState<number>(Date.now() + GRACE_PERIOD_MS);
+  const [nextAnomalyTime, setNextAnomalyTime] = React.useState<number>(
+    Date.now() + GRACE_PERIOD_MS + 10000 // First anomaly 10s after grace period
+  );
+  const [showWarning, setShowWarning] = React.useState(false);
 
   React.useEffect(() => {
     // Check for game over conditions
@@ -54,49 +67,127 @@ function GameContent() {
   }, [activeAnomaliesCount, balance, gameOverReason, setGameOver]);
 
   const handleRestart = () => {
-    // Reload the page to reset all state
     window.location.reload();
   };
 
+  // Purge Dialog State
+  const [isPurgeDialogOpen, setIsPurgeDialogOpen] = React.useState(false);
+
   const handleReport = () => {
-    // Only clear anomaly on the currently active tab
-    clearAnomaly(activeTab);
+    setIsPurgeDialogOpen(true);
   };
 
-  // ===== ANOMALY INJECTION - TAMBO AI POWERED =====
-  // Anomalies spawn based on progress, with rate limiting to avoid API spam
+  const handlePurgeConfirm = (selectedType: "button" | "chart") => {
+    const anomalies = activeAnomalies[activeTab];
+    if (!anomalies) return;
+
+    let hasAnomaly = false;
+
+    if (selectedType === "button") {
+      hasAnomaly = !!(anomalies.buy || anomalies.sell);
+    } else if (selectedType === "chart") {
+      hasAnomaly = !!anomalies.chart;
+    }
+
+    if (hasAnomaly) {
+      clearAnomaly(activeTab);
+      setIsPurgeDialogOpen(false);
+      console.log("✅ PURGE SUCCESSFUL");
+    } else {
+      console.log("❌ PURGE FAILED");
+      setIsPurgeDialogOpen(false);
+    }
+  };
+
+  // ===== GAME OVER: ALL TABS ANOMALIED FOR 30s =====
+  const [allAnomaliesStartTime, setAllAnomaliesStartTime] = React.useState<number | null>(null);
+
   React.useEffect(() => {
-    // Don't spawn anomalies if game is over
     if (gameOverReason) return;
 
-    // Calculate progress (0 to 1 based on balance)
-    const progress = Math.max(
-      0,
-      (balance - startBalance) / (WIN_BALANCE - startBalance),
-    );
+    const allTabsHaveAnomalies = CRYPTO_LIST.every((sym) => !!activeAnomalies[sym]);
 
-    // Grace period at start - let player get comfortable
-    if (gameTime < 15) return; // 15 seconds grace period
-
-    // Don't spawn if we already have max
-    if (activeAnomaliesCount >= MAX_ANOMALIES) return;
-
-    // BALANCED: Lower chance to avoid spamming Tambo AI
-    // Base 5%, up to 25% at goal (every 2 second tick)
-    const spawnChance = 0.05 + progress * 0.2;
-
-    // Random check each tick
-    if (Math.random() < spawnChance) {
-      // Pick a random crypto that doesn't already have an anomaly
-      const availableCryptos = CRYPTO_LIST.filter(
-        (sym) => !activeAnomalies[sym],
-      );
-      if (availableCryptos.length > 0) {
-        const randomSymbol =
-          availableCryptos[Math.floor(Math.random() * availableCryptos.length)];
-        triggerAnomaly(randomSymbol, balance);
+    if (allTabsHaveAnomalies) {
+      if (allAnomaliesStartTime === null) {
+        // Start the timer
+        setAllAnomaliesStartTime(Date.now());
+        console.log("⚠️ ALL CRYPTOS ANOMALIED! 30s countdown started...");
+      } else {
+        // Check if 30 seconds have passed
+        const elapsed = Date.now() - allAnomaliesStartTime;
+        if (elapsed >= 30000) {
+          console.log("💀 GAME OVER: All cryptos anomalied for 30+ seconds");
+          setGameOverReason("anomalies");
+          setGameOver();
+        }
+      }
+    } else {
+      // Reset timer if not all have anomalies
+      if (allAnomaliesStartTime !== null) {
+        console.log("✅ Timer reset: Not all cryptos have anomalies");
+        setAllAnomaliesStartTime(null);
       }
     }
+  }, [activeAnomalies, allAnomaliesStartTime, gameOverReason, setGameOver]);
+
+  // ===== AUTOMATIC ANOMALY INJECTION (DYNAMIC TIMING) =====
+  React.useEffect(() => {
+    if (gameOverReason) return;
+
+    const now = Date.now();
+    const timeRemainingInGrace = gracePeriodEndTime - now;
+
+    // 1. GRACE PERIOD HANDLING
+    if (timeRemainingInGrace > 0) {
+      // Show warning in last 10 seconds of grace period
+      if (timeRemainingInGrace < 10000 && !showWarning) {
+        setShowWarning(true);
+      }
+      return;
+    }
+
+    if (showWarning) setShowWarning(false);
+
+    // 2. TIMING CHECK
+    if (now < nextAnomalyTime) return;
+
+    // 3. SPAWN LOGIC
+    if (activeAnomaliesCount >= MAX_ANOMALIES) {
+      setNextAnomalyTime(now + 5000);
+      return;
+    }
+
+    if (!isReady) {
+      setNextAnomalyTime(now + 2000);
+      return;
+    }
+
+    const availableCryptos = CRYPTO_LIST.filter(
+      (sym) => !activeAnomalies[sym],
+    );
+
+    if (availableCryptos.length > 0) {
+      const randomSymbol =
+        availableCryptos[Math.floor(Math.random() * availableCryptos.length)];
+      triggerAnomaly(randomSymbol, balance);
+    }
+
+    // 4. CALCULATE NEXT INTERVAL
+    const progress = Math.max(0, (balance - startBalance) / (WIN_BALANCE - startBalance));
+
+    let minAlpha = 10000;
+    let maxAlpha = 35000;
+
+    if (progress >= 0.75) maxAlpha = 20000;
+    else if (progress >= 0.50) maxAlpha = 25000;
+    else if (progress >= 0.25) maxAlpha = 30000;
+
+    const alpha = Math.floor(Math.random() * (maxAlpha - minAlpha + 1)) + minAlpha;
+    const totalInterval = BASE_ANOMALY_INTERVAL_MS + alpha;
+
+    console.log(`⏱️ Next anomaly in ${(totalInterval / 1000).toFixed(1)}s`);
+    setNextAnomalyTime(now + totalInterval);
+
   }, [
     gameTime,
     balance,
@@ -105,6 +196,10 @@ function GameContent() {
     activeAnomalies,
     triggerAnomaly,
     gameOverReason,
+    isReady,
+    gracePeriodEndTime,
+    nextAnomalyTime,
+    showWarning
   ]);
 
   return (
@@ -149,6 +244,20 @@ function GameContent() {
             activeAnomaliesCount={activeAnomaliesCount}
           />
 
+          {/* GRACE PERIOD WARNING */}
+          {Date.now() < gracePeriodEndTime && (
+            <>
+              <div className="w-full bg-blue-900/30 border border-blue-500/50 p-2 text-center text-blue-200 text-sm font-mono animate-pulse">
+                🛡️ GRACE PERIOD ACTIVE: MEMORIZE THE INTERFACE ({Math.ceil((gracePeriodEndTime - Date.now()) / 1000)}s)
+              </div>
+              {showWarning && (
+                <div className="mt-2 w-full bg-yellow-900/80 border-y-2 border-yellow-500 p-4 text-center text-white font-bold text-2xl animate-pulse tracking-[0.2em] shadow-[0_0_30px_rgba(234,179,8,0.5)]">
+                  ⚠️ SYSTEM WARNING: ANOMALIES IMMINENT ⚠️
+                </div>
+              )}
+            </>
+          )}
+
           {/* Main Content Grid: Game + Transaction Log */}
           <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-4 sm:gap-6">
             {/* LEFT COLUMN: Main Game */}
@@ -191,10 +300,7 @@ function GameContent() {
                               transition-all
                             `}
                           >
-                            {symbol}{" "}
-                            {activeAnomalies[symbol] && (
-                              <span className="ml-1 text-red-500">!</span>
-                            )}
+                            {symbol}
                           </TabsTrigger>
                         );
                       })}
@@ -202,6 +308,13 @@ function GameContent() {
 
                     {CRYPTO_LIST.map((symbol) => {
                       const asset = assets[symbol];
+                      const anomaly = activeAnomalies[symbol];
+
+                      // Check for INR Glitch
+                      const isINR = anomaly?.chart?.type === "GlitchChart_INR";
+                      const currencyLabel = isINR ? "INR" : "USD";
+                      const inrRate = 85;
+
                       return (
                         <TabsContent
                           key={symbol}
@@ -213,9 +326,20 @@ function GameContent() {
                             price={asset.price}
                             history={asset.history}
                             holdings={asset.holdings}
-                            onBuy={(amount) => buyAsset(symbol, amount)}
-                            onSell={(amount) => sellAsset(symbol, amount)}
-                            customBuyButton={activeAnomalies[symbol]}
+                            currency={currencyLabel}
+                            onBuy={(amount) => {
+                              // EXPLOIT: If INR, user pays 1/85th of the actual price!
+                              const multiplier = isINR ? (1 / inrRate) : 1;
+                              buyAsset(symbol, amount, multiplier);
+                            }}
+                            onSell={(amount) => {
+                              // PENALTY: Valid sales in INR pay out peanuts
+                              const multiplier = isINR ? (1 / inrRate) : 1;
+                              sellAsset(symbol, amount, multiplier);
+                            }}
+                            customBuyButton={anomaly?.buy?.component}
+                            customSellButton={anomaly?.sell?.component}
+                            customChart={anomaly?.chart?.component}
                           />
                         </TabsContent>
                       );
@@ -245,6 +369,12 @@ function GameContent() {
                   SCAN & PURGE SYSTEMS
                 </motion.button>
               </motion.div>
+
+              <PurgeDialog
+                isOpen={isPurgeDialogOpen}
+                onClose={() => setIsPurgeDialogOpen(false)}
+                onConfirm={handlePurgeConfirm}
+              />
             </motion.div>
 
             {/* RIGHT COLUMN: Transaction Log */}

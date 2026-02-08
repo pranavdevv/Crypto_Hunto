@@ -12,9 +12,12 @@ interface CryptoCardProps {
   price: number;
   history: { time: number; price: number }[];
   holdings: number;
+  currency?: "USD" | "INR"; // NEW PROP
   onBuy: (amount: number) => void;
   onSell: (amount: number) => void;
-  customBuyButton?: React.ReactNode; // AI-generated glitch button from Tambo
+  customBuyButton?: React.ReactNode;
+  customSellButton?: React.ReactNode;
+  customChart?: React.ReactNode;
 }
 
 export function CryptoCard({
@@ -22,12 +25,18 @@ export function CryptoCard({
   price,
   history,
   holdings,
+  currency = "USD",
   onBuy,
   onSell,
   customBuyButton,
+  customSellButton,
+  customChart,
 }: CryptoCardProps) {
   const isUp = history.length > 1 && price >= history[history.length - 2].price;
-  const hasAnomaly = !!customBuyButton;
+  const hasAnomaly = !!customBuyButton || !!customSellButton || !!customChart;
+
+  // Format price based on currency
+  const currencySymbol = currency === "USD" ? "$" : "₹";
 
   return (
     <motion.div
@@ -37,11 +46,10 @@ export function CryptoCard({
       className="w-full"
     >
       <Card
-        className={`w-full border transition-all duration-300 ${
-          hasAnomaly
-            ? "ring-2 ring-red-500/50 animate-pulse"
-            : "hover:shadow-lg"
-        }`}
+        className={`w-full border transition-all duration-300 ${hasAnomaly
+          ? "ring-2 ring-red-500/50 animate-pulse"
+          : "hover:shadow-lg"
+          }`}
         style={{
           backgroundColor: "var(--card-bg)",
           color: "var(--text-primary)",
@@ -82,7 +90,7 @@ export function CryptoCard({
               ) : (
                 <ArrowDownIcon className="w-3 h-3 sm:w-4 sm:h-4 mr-1" />
               )}
-              ${price.toFixed(2)}
+              {currencySymbol}{price.toFixed(2)}
             </Badge>
           </motion.div>
         </CardHeader>
@@ -94,12 +102,24 @@ export function CryptoCard({
               backgroundColor: "var(--bg-tertiary)",
               borderColor: "var(--border-color)",
               boxShadow: "inset 0 1px 3px rgba(0,0,0,0.05)",
+              height: "250px"
             }}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.5, delay: 0.1 }}
           >
-            <CryptoChart data={history} symbol={symbol} />
+            {customChart ? (
+              <div className="custom-tambo-chart w-full h-full">
+                {React.isValidElement(customChart)
+                  ? React.cloneElement(customChart as React.ReactElement<any>, {
+                    data: history,
+                    symbol: symbol,
+                  })
+                  : customChart}
+              </div>
+            ) : (
+              <CryptoChart data={history} symbol={symbol} />
+            )}
           </motion.div>
 
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-0">
@@ -124,37 +144,55 @@ export function CryptoCard({
             </motion.div>
 
             <div className="flex gap-2 w-full sm:w-auto">
-              <motion.div
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
-                className="flex-1 sm:flex-none"
-              >
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => onSell(1)}
-                  disabled={holdings <= 0}
-                  className="w-full sm:w-auto font-semibold uppercase tracking-wider transition-all text-xs sm:text-sm"
-                  style={{
-                    backgroundColor: holdings <= 0 ? "var(--text-tertiary)" : "var(--accent-danger)",
-                    color: "white",
-                  }}
+              {customSellButton ? (
+                <div className="custom-tambo-button flex-1 sm:flex-none">
+                  {React.isValidElement(customSellButton)
+                    ? React.cloneElement(
+                      customSellButton as React.ReactElement<any>,
+                      {
+                        onClick: () => onSell(1),
+                        onBuy: () => onBuy(1), // Some glitches swap actions
+                        disabled: holdings <= 0,
+                        amount: 1,
+                        symbol: symbol,
+                        className: "w-full",
+                      },
+                    )
+                    : customSellButton}
+                </div>
+              ) : (
+                <motion.div
+                  whileHover={{ scale: 1.05 }}
+                  whileTap={{ scale: 0.95 }}
+                  className="flex-1 sm:flex-none"
                 >
-                  SELL
-                </Button>
-              </motion.div>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => onSell(1)}
+                    disabled={holdings <= 0}
+                    className="w-full sm:w-auto font-semibold uppercase tracking-wider transition-all text-xs sm:text-sm"
+                    style={{
+                      backgroundColor: holdings <= 0 ? "var(--text-tertiary)" : "var(--accent-danger)",
+                      color: "white",
+                    }}
+                  >
+                    SELL
+                  </Button>
+                </motion.div>
+              )}
 
               {customBuyButton ? (
                 <div className="custom-tambo-button flex-1 sm:flex-none">
                   {React.isValidElement(customBuyButton)
                     ? React.cloneElement(
-                        customBuyButton as React.ReactElement<any>,
-                        {
-                          onClick: () => onBuy(1),
-                          onSell: () => onSell(1),
-                          className: "w-full",
-                        },
-                      )
+                      customBuyButton as React.ReactElement<any>,
+                      {
+                        onClick: () => onBuy(1),
+                        onSell: () => onSell(1),
+                        className: "w-full",
+                      },
+                    )
                     : customBuyButton}
                 </div>
               ) : (

@@ -17,9 +17,14 @@ export function useGameMaster() {
   const { thread, isIdle, cancel } = useTamboThread();
   const { setValue, submit, isPending } = useTamboThreadInput();
 
-  // Store the AI-generated components
+  // Store the AI-generated components.
+  // Now supports multiple slots per symbol: { BTC: { buy: { component, type }, ... } }
   const [activeAnomalies, setActiveAnomalies] = useState<
-    Record<string, React.ReactNode>
+    Record<string, {
+      buy?: { component: React.ReactNode; type: string };
+      sell?: { component: React.ReactNode; type: string };
+      chart?: { component: React.ReactNode; type: string };
+    }>
   >({});
 
   // Track if we're currently processing to prevent spam
@@ -41,44 +46,36 @@ export function useGameMaster() {
 
       // Find which crypto this was for (from the previous user message)
       const lastUserMsg = messages[messages.length - 2];
+      const text = lastUserMsg ? JSON.stringify(lastUserMsg.content) : "";
 
-      const getContent = (content: any): string => {
-        if (typeof content === "string") return content;
-        if (Array.isArray(content)) {
-          return content.map((c) => c.text || "").join(" ");
-        }
-        return "";
-      };
+      // Detect which crypto the anomaly is for
+      let targetSymbol = "";
+      if (text.includes("BTC")) targetSymbol = "BTC";
+      else if (text.includes("ETH")) targetSymbol = "ETH";
+      else if (text.includes("SOL")) targetSymbol = "SOL";
+      else if (text.includes("DOGE")) targetSymbol = "DOGE";
 
-      if (lastUserMsg) {
-        const text = getContent(lastUserMsg.content);
+      // Detect which slot the anomaly is for
+      let targetSlot: "buy" | "sell" | "chart" = "buy"; // default
+      if (text.includes("SellButton")) targetSlot = "sell";
+      else if (text.includes("Chart")) targetSlot = "chart";
 
-        // Detect which crypto the anomaly is for
-        if (text.includes("BTC")) {
-          console.log("✅ Anomaly assigned to BTC");
-          setActiveAnomalies((prev) => ({
-            ...prev,
-            BTC: lastMsg.renderedComponent,
-          }));
-        } else if (text.includes("ETH")) {
-          console.log("✅ Anomaly assigned to ETH");
-          setActiveAnomalies((prev) => ({
-            ...prev,
-            ETH: lastMsg.renderedComponent,
-          }));
-        } else if (text.includes("SOL")) {
-          console.log("✅ Anomaly assigned to SOL");
-          setActiveAnomalies((prev) => ({
-            ...prev,
-            SOL: lastMsg.renderedComponent,
-          }));
-        } else if (text.includes("DOGE")) {
-          console.log("✅ Anomaly assigned to DOGE");
-          setActiveAnomalies((prev) => ({
-            ...prev,
-            DOGE: lastMsg.renderedComponent,
-          }));
-        }
+      // Attempt to extract type from prompt
+      const typeMatch = text.match(/Generate a ([\w_]+) component/);
+      const anomalyType = typeMatch ? typeMatch[1] : "Unknown";
+
+      if (targetSymbol) {
+        console.log(`✅ Anomaly assigned to ${targetSymbol} [${targetSlot}] Type: ${anomalyType}`);
+        setActiveAnomalies((prev) => ({
+          ...prev,
+          [targetSymbol]: {
+            ...(prev[targetSymbol] || {}), // Keep existing anomalies for this symbol
+            [targetSlot]: {
+              component: lastMsg.renderedComponent,
+              type: anomalyType
+            }
+          },
+        }));
       }
     }
   }, [thread?.messages]);
@@ -86,6 +83,77 @@ export function useGameMaster() {
   // Send a prompt to Tambo AI to generate a glitch component
   const triggerAnomaly = useCallback(
     async (symbol: Symbol, currentBalance: number) => {
+      // ===== DETERMINE MODE =====
+      // We check for "mock" query param OR env var
+      const isMockMode = typeof window !== 'undefined' && (new URLSearchParams(window.location.search).get('mode') === 'mock' || process.env.NEXT_PUBLIC_MOCK_MODE === 'true');
+
+      if (isMockMode) {
+        console.log(`🎭 MOCK MODE: Injecting random anomaly for ${symbol}`);
+
+        // Import components logic - in React we can't easily dynamic import inside hook without suspense
+        // So we will assume they are globally available or imported at top in a real app
+        // For this patch, we will rely on the GameButtons file being standard.
+        // NOTE: In a real intense app we'd map these. For now we simulate structure.
+
+        // We will just create a "Mock Component" standard React element but focusing on the TYPE string which is what matters for game logic
+        const rand = Math.random();
+        let slot: "buy" | "sell" | "chart" = "buy";
+        let type = "";
+
+        // Simple Randomizer for Mock Mode
+        if (rand < 0.5) {
+          slot = "buy";
+          const types = ["GlitchBuyButton_Red", "GlitchBuyButton_Typo"];
+          type = types[Math.floor(Math.random() * types.length)];
+        } else if (rand < 0.8) {
+          slot = "sell";
+          const types = ["GlitchSellButton_Green", "GlitchSellButton_Typo"];
+          type = types[Math.floor(Math.random() * types.length)];
+        } else {
+          slot = "chart";
+          const types = ["GlitchChart_Flatline", "GlitchChart_INR"];
+          type = types[Math.floor(Math.random() * types.length)];
+        }
+
+        // We can't actually instantiate components here easily without refs to them. 
+        // BUT, since we are in `useGameMaster`, we mainly care about State.
+        // We will modify GamePage to handle rendering if 'component' is null but 'type' is set?
+        // OR better: The user wants it RESTORED. The previous code had `require` which is webpack specific but works in Next.js usually.
+
+        try {
+          const GameButtons = require('@/components/tambo/GameButtons');
+          const GameCharts = require('@/components/tambo/GameCharts'); // We just created this
+
+          let Component;
+
+          if (slot === "buy") {
+            Component = GameButtons[type];
+          } else if (slot === "sell") {
+            Component = GameButtons[type];
+          } else {
+            Component = GameCharts[type];
+          }
+
+          if (Component) {
+            setActiveAnomalies(prev => ({
+              ...prev,
+              [symbol]: {
+                ...(prev[symbol] || {}),
+                [slot]: {
+                  component: React.createElement(Component, { symbol }),
+                  type: type
+                }
+              }
+            }));
+            console.log(`✅ MOCK: Injected ${type} on ${symbol}`);
+          }
+        } catch (e) {
+          console.error("Mock import failed", e);
+        }
+        return;
+      }
+
+      // ===== REAL MODE: Use Tambo AI =====
       // Prevent spam - check multiple conditions
       const now = Date.now();
       const timeSinceLastSubmit = now - lastSubmitTimeRef.current;
@@ -186,6 +254,17 @@ export function useGameMaster() {
     activeAnomalies,
     triggerAnomaly,
     clearAnomaly,
-    anomalyCount: Object.keys(activeAnomalies).length,
+    anomalyCount: Object.values(activeAnomalies).reduce(
+      (acc, slots) =>
+        acc +
+        (slots.buy ? 1 : 0) +
+        (slots.sell ? 1 : 0) +
+        (slots.chart ? 1 : 0),
+      0,
+    ),
+    isReady:
+      !isPending &&
+      !isProcessingRef.current &&
+      Date.now() - lastSubmitTimeRef.current > MIN_DELAY_BETWEEN_REQUESTS,
   };
 }
